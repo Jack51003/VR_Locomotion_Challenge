@@ -97,6 +97,12 @@ namespace MiniMapLocomotion
         bool locked;
         Renderer[] ghostRenderers;
         MaterialPropertyBlock ghostBlock;
+        // Axes the X / vertical sliders and the tilt knob work in (world by default; yaw-only).
+        Quaternion axisFrame = Quaternion.identity;
+        bool showGhost = true;
+
+        /// <summary>Set true right before AddComponent to skip Awake's setup, then call ConfigureRuntime.</summary>
+        public static bool SuppressAwakeInit;
 
         public GameObject GhostInstance { get; private set; }
         public float InteractionRadius => interactionRadius;
@@ -105,6 +111,12 @@ namespace MiniMapLocomotion
         public bool IsLocked => locked;
 
         void Awake()
+        {
+            if (SuppressAwakeInit) return;
+            Initialize();
+        }
+
+        void Initialize()
         {
             startPosition = transform.position;
             startRotation = transform.rotation;
@@ -127,6 +139,52 @@ namespace MiniMapLocomotion
 
         void OnEnable() { if (!all.Contains(this)) all.Add(this); }
         void OnDisable() { all.Remove(this); }
+        void OnDestroy() { if (GhostInstance != null) Destroy(GhostInstance); }
+
+        /// <summary>
+        /// Sets the object up from code (e.g. for objects spawned at runtime, like the checkpoint T task).
+        /// Add the component with <see cref="SuppressAwakeInit"/> = true, then call this once.
+        /// <paramref name="frame"/> = the axes the sliders/tilt knob use (only its heading is used).
+        /// </summary>
+        public void ConfigureRuntime(string label, float radius, Vector2 x, Vector2 vertical, Vector2 yaw, Vector2 tilt,
+            TiltKnobAxis tiltKnobAxis, Quaternion frame, Transform target, float posTolerance, float angTolerance,
+            bool snap, bool ghost, bool kinematicBody)
+        {
+            displayName = label;
+            interactionRadius = radius;
+            enableSliderX = true; xRange = x;
+            enableSliderVertical = true; verticalAxis = VerticalSliderAxis.Y; verticalRange = vertical;
+            enableYaw = true; yawRange = yaw;
+            enableTilt = true; tiltAxis = tiltKnobAxis; tiltRange = tilt;
+            Vector3 f = frame * Vector3.forward; f.y = 0f;
+            axisFrame = f.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(f.normalized, Vector3.up) : Quaternion.identity;
+            targetPose = target;
+            positionTolerance = posTolerance;
+            angleTolerance = angTolerance;
+            snapWhenAligned = snap;
+            lockAfterSnap = false;
+            showGhost = ghost;
+            useKinematicRigidbody = kinematicBody;
+            Initialize();
+        }
+
+        /// <summary>Takes the current pose as the new start (all controls back to "no offset").</summary>
+        public void Rebase()
+        {
+            startPosition = transform.position;
+            startRotation = transform.rotation;
+            ResetValues();
+            RecomputeGoal();
+        }
+
+        /// <summary>Pose the object reaches with the given control offsets (m, m, degrees, degrees), in this object's axes.</summary>
+        public void PoseForOffsets(float x, float vertical, float yaw, float tilt, out Vector3 position, out Quaternion rotation)
+        {
+            Vector3 offset = new Vector3(x, verticalAxis == VerticalSliderAxis.Y ? vertical : 0f, verticalAxis == VerticalSliderAxis.Z ? vertical : 0f);
+            position = startPosition + axisFrame * offset;
+            Vector3 tiltAxisWorld = axisFrame * (tiltAxis == TiltKnobAxis.PitchX ? Vector3.right : Vector3.forward);
+            rotation = Quaternion.AngleAxis(yaw, Vector3.up) * Quaternion.AngleAxis(tilt, tiltAxisWorld) * startRotation;
+        }
 
         public bool IsChannelEnabled(ControlChannel c)
         {
@@ -158,14 +216,8 @@ namespace MiniMapLocomotion
             float yaw = enableYaw ? Mathf.Lerp(yawRange.x, yawRange.y, values[2]) : 0f;
             float tilt = enableTilt ? Mathf.Lerp(tiltRange.x, tiltRange.y, values[3]) : 0f;
 
-            Vector3 offset = new Vector3(x, verticalAxis == VerticalSliderAxis.Y ? v : 0f, verticalAxis == VerticalSliderAxis.Z ? v : 0f);
-            goalPosition = startPosition + offset;
-
-            Quaternion tiltRot = tiltAxis == TiltKnobAxis.PitchX
-                ? Quaternion.AngleAxis(tilt, Vector3.right)
-                : Quaternion.AngleAxis(tilt, Vector3.forward);
             // Yaw around world up, then tilt, applied on top of the starting rotation.
-            goalRotation = Quaternion.AngleAxis(yaw, Vector3.up) * tiltRot * startRotation;
+            PoseForOffsets(x, v, yaw, tilt, out goalPosition, out goalRotation);
         }
 
         void FixedUpdate()
@@ -236,7 +288,7 @@ namespace MiniMapLocomotion
 
         void CreateGhost()
         {
-            if (targetPose == null) return;
+            if (targetPose == null || !showGhost) return;
             GhostInstance = new GameObject(name + " (Ghost)");
             GhostInstance.AddComponent<MiniMapExclude>(); // the replica adds its own copy explicitly
             var gt = GhostInstance.transform;

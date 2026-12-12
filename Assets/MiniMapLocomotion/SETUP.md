@@ -1,15 +1,17 @@
 # Mini-Map Tilt Locomotion: Setup & Tuning
 
-You hold a board with a small copy of the course on it. Tilt the board and a ball rolls; you move with it.
-Near a movable obstacle, touch the board with your free hand: the board levels out, the ball freezes, and
-the sliders and knobs on the frame move or rotate the obstacle.
+A board with a small copy of the course floats in front of you. Hold one or both index triggers to grab it
+(from wherever your controllers are) and tilt it: a ball rolls and you move with it. Near a movable obstacle,
+release one trigger and touch the board with that controller: the board levels out, the ball freezes, and the sliders and knobs on the frame move or rotate the obstacle.
+
+Change history: see [DEVLOG.md](../../DEVLOG.md) in the project root.
 
 ---
 
 ## How it works (read this once)
 
 ```
- Left controller ──► MiniMapBoard ──(tilt)──► MiniMapBallLocomotion ──(position)──► PlayerWorldSynchronizer ──► OVR rig root
+ Controllers ─(trigger)─► MiniMapBoard ──(tilt)──► MiniMapBallLocomotion ──(position)──► PlayerWorldSynchronizer ──► OVR rig root
                         │                     full-size invisible ball,              feet = bottom of ball,
                         │                     rolls on the REAL course colliders     position only (horizon stays level)
                         ▼
@@ -23,7 +25,7 @@ mini-map ball is a picture of it, so you don't need any physics layers for the m
 
 | Script | Lives on | Job |
 |---|---|---|
-| `MiniMapBoardController` | MiniMapBoard | Attaches to the holding hand, calibrates your neutral grip, turns tilt into a roll direction, levels the board while stabilized |
+| `MiniMapBoardController` | MiniMapBoard | Grabbable with one or both index triggers (from anywhere), docks in front of you when not held, turns tilt into a roll direction, levels the board while stabilized |
 | `MiniMapBallLocomotion` | PlayerBall | Rolling, max speed, braking, jump, freezing |
 | `PlayerWorldSynchronizer` | MiniMapSystem | Moves the rig with the ball; falls → respawn at the current checkpoint |
 | `MiniMapReplica` | ReplicaRoot | Builds the mini course at runtime and keeps it in sync; clips it to the board |
@@ -32,6 +34,8 @@ mini-map ball is a picture of it, so you don't need any physics layers for the m
 | `MiniMapInteractionController` | MiniMapSystem | Picks the nearest obstacle, stabilizes the board, wires controls → obstacle |
 | `SpeedrunCourseManager` | MiniMapSystem | Timer, coins, splits, falls, saved personal best, HUD on the board |
 | `CourseTrigger` | trigger volumes you add | Start / Checkpoint / Finish / Coin / KillZone / BoostPad |
+| `SelectionTaskBoardBridge` | MiniMapSystem | Makes the checkpoint T task playable with the board: A / X start/finish, sliders/knobs move the T |
+| `MiniMapTutorial` | MiniMapSystem | Step-by-step tutorial panel, button labels on the controllers, labels on usable sliders/knobs |
 | `MiniMapExclude` | anything | Keeps that object off the mini-map |
 
 It plugs into what's already in `ParkourChallenge`:
@@ -70,7 +74,7 @@ This creates and wires up:
 ```
 MiniMapSystem              PlayerWorldSynchronizer, SpeedrunCourseManager, MiniMapInteractionController
 ├─ PlayerBall              Rigidbody, SphereCollider (r = 0.4 m), MiniMapBallLocomotion  [layer PlayerBall, renderer off]
-└─ MiniMapBoard            MiniMapBoardController   (moves itself onto the left controller at runtime)
+└─ MiniMapBoard            MiniMapBoardController   (moves into the rig's tracking space at runtime, docks in front of your chest)
    └─ MapPivot
       ├─ Base, Frame_*     the board (0.36 × 0.28 m, map area 0.28 × 0.20 m)
       ├─ YawCompensation
@@ -99,20 +103,41 @@ Then check these fields:
 - **No headset:** press Play and use **WASD / arrow keys** to roll and **Space** to jump. That's enough to tune
   rolling feel. The board itself won't track.
 
-**Controls (board in the left hand, by default):**
+**Controls:**
 
 | Input | Action |
 |---|---|
-| Tilt the board | Roll |
-| Left index trigger | Brake |
-| X | Jump |
-| Left thumbstick click | Re-calibrate neutral (= however you're holding the board now) |
+| Hold one or both index triggers (controller can be anywhere) | Grab the board (two controllers = most precise) |
+| Tilt the controllers while holding | Roll. Each grab starts level, so the ball never jumps on pickup |
+| Release both triggers | Ball coasts and slows down; the board levels out and floats where you left it |
+| Squeeze either grip firmly | Brake |
+| A or X | Jump |
+| Thumbstick click (either) | While holding: re-level (current grip = flat). Not holding: board returns to the dock in front of you |
 | B / Y | Respawn at the checkpoint (existing course behaviour) |
-| Right hand touches the board, near an obstacle | Stabilize (board levels, ball freezes) |
-| Right grip on a slider / knob | Grab and move it |
+| Near an obstacle: hold with one trigger, touch the board with the other controller | Stabilize (board levels, ball freezes) |
+| Grip or trigger on a slider / knob (controller not holding the board) | Grab and move it (a control under the controller wins over grabbing the board) |
+| At a checkpoint's T task: A / X | Start a round / finish it (jump is off there) |
 
-> The neutral pose is captured 1 s after start. Hold the board comfortably, slightly tilted toward you, and
-> click the left thumbstick to re-capture it any time. The board looks level in that pose.
+> The board waits in front of your chest until you first grab it. To grab it only when the controller is at
+> the board, or with a different button, change **MiniMapBoard → Grab Button / Grab From Anywhere**. A released board that ends up more than
+> 1.2 m from your head flies back to the dock. Tune all of this under **MiniMapBoard → Grabbing / Dock**.
+
+### Upgrading a rig from an older version
+`Tools → Mini-Map Locomotion → 4. Upgrade Existing Rig` (safe to run again): switches the map to the whole-course
+2D view, adds the tutorial and the T-task bridge, and lets sliders/knobs be grabbed with grip or trigger. The
+headless build (`MiniMapBatchBuild`) runs it automatically.
+
+### Checkpoint T task with the board
+At each checkpoint the course's original task (line up a T with a target T, 5 rounds) now works with the board:
+1. Roll into the task area; the board shows *T task: press A / X to start*.
+2. A / X spawns the T. The board levels and the ball freezes automatically.
+3. Bottom slider = left/right, right slider = up/down, top-left knob = turn, bottom-left knob = tip forward/back
+   (axes as seen from the task panel).
+4. When the hint says *Aligned!*, press A / X to finish. Time and error are recorded by `SelectionTaskMeasure`
+   exactly as before. Touching the original start/done buttons and grabbing the T by hand still work too.
+
+Because the board has 4 controls and a free T has 6 degrees of freedom, the bridge re-poses the target T to a random
+pose those 4 controls can reach exactly. Ranges and target randomness are on **MiniMapSystem → Selection Task Board Bridge**.
 
 ### 4. Add a movable obstacle
 **Quick test:** put the Scene view pivot over a gap, then `Tools → Mini-Map Locomotion → 3. Create Demo T-Bridge`.
@@ -181,7 +206,10 @@ Add a Box Collider with **Is Trigger** on, and a **CourseTrigger** component:
 | Field | Effect |
 |---|---|
 | World To Mini Map Scale | 0.025 = 1:40 (about 11 × 8 m visible). Smaller numbers show more of the course |
-| Mode | *FollowBall* (ball stays centred) or *WholeCourse* (whole course; set *Whole Course Center*) |
+| Mode | *WholeCourse* (default since iteration 4: the whole course as a flat 2D map, auto-fitted) or *FollowBall* (zoomed window around the ball) |
+| Fit To Route / Route Padding | WholeCourse: fit the map to banners, coins and task areas (not the background scenery), with extra margin |
+| Height Flatten | WholeCourse: vertical squash (0.08 = flat map look, 1 = true heights) |
+| Fit For Any Heading | WholeCourse: shrink so no corner is cut off as the map turns with the world |
 | Ball Marker Diameter | Size of the ball on the board |
 | Clip Below / Clip Above | How deep / tall replica geometry is shown |
 
@@ -212,8 +240,8 @@ The original course was built for the two-trigger technique, which can fly. A ro
 |---|---|
 | Replica is pink | Shaders didn't import: check `Assets/MiniMapLocomotion/Shaders` compiled without errors; re-run menu step 2 so *Clipped Shader* is assigned |
 | Replica spills past the board | *Board* field on MiniMapReplica must be set (it provides the clip box) |
-| Ball doesn't move | *Board* on PlayerBall's MiniMapBallLocomotion; check the neutral pose (thumbstick click) |
+| Ball doesn't move | You must hold the board (index trigger). Check *Board* on PlayerBall's MiniMapBallLocomotion; thumbstick click to re-level |
 | Ball falls through the course | That geometry has no collider, or its layer is unticked in *Ground Layers* / the collision matrix |
 | Old locomotion still moves me | Rig root → LocomotionTechnique → *Mini Map Sync* must be set |
-| Rolling direction feels rotated | Use *WorldAligned* orientation; re-calibrate neutral while facing forward |
+| Rolling direction feels rotated | Use *WorldAligned* orientation; re-level with a thumbstick click |
 | Board stabilizes by accident | Lower *Touch Distance* or enable *Require Button To Touch* on MiniMapInteractionController |

@@ -16,40 +16,64 @@ namespace MiniMapLocomotion
     }
 
     /// <summary>
-    /// The handheld board. Attaches itself to a controller, measures how far it is tilted away from
-    /// your comfortable "neutral" grip, and turns that into a roll direction for the ball.
+    /// The board as a grabbable object. It floats in front of you until you grab it with the index
+    /// trigger of one or both controllers (from anywhere by default, no need to reach it); while held
+    /// it follows your controllers and its tilt rolls the ball.
     ///
-    /// Hierarchy this script expects (the setup menu builds it for you):
-    ///   MiniMapBoard            (this script, follows the holding hand)
-    ///     MapPivot              (visual board; shows the tilt relative to neutral, levels out when stabilized)
+    ///  - One hand: the board moves and rotates with that hand.
+    ///  - Two hands: position = between the hands; the line between the hands sets roll, and the
+    ///    average of the two controllers' "up" sets pitch (like holding a tray or steering wheel).
+    ///  - Every grab starts level: however your hands are when you grab is "flat", so the ball never
+    ///    jumps off on pickup. Thumbstick click while holding re-levels the board.
+    ///  - Released: no tilt input; the board levels out and floats where you left it (it is a child of
+    ///    the tracking space, so it travels with you). Too far away, or thumbstick click while not
+    ///    holding it, sends it back to its dock in front of your chest.
+    ///
+    /// Hierarchy (the setup menu builds it):
+    ///   MiniMapBoard            (this script; the physical, grabbed pose)
+    ///     MapPivot              (visual board; levels out while stabilized)
     ///       YawCompensation     (keeps the replica world-aligned in WorldAligned mode)
     ///         ReplicaRoot       (MiniMapReplica)
     /// </summary>
     [DefaultExecutionOrder(-50)]
     public class MiniMapBoardController : MonoBehaviour
     {
-        [Header("Holding")]
-        [Tooltip("The hand that holds the board. The other hand becomes the 'free hand' that uses sliders and knobs.")]
-        [SerializeField] HandSide holdingHand = HandSide.Left;
-        [Tooltip("Controller anchor to attach to. Leave empty to auto-find the OVRCameraRig controller anchor.")]
-        [SerializeField] Transform handAnchorOverride;
-        [Tooltip("Board position relative to the controller (meters). Z pushes it forward, away from the hand.")]
-        [SerializeField] Vector3 holdLocalPosition = new Vector3(0.0f, 0.02f, 0.16f);
-        [Tooltip("Board rotation relative to the controller (degrees). Only affects how it looks in the hand; tilt is measured relative to your neutral pose.")]
-        [SerializeField] Vector3 holdLocalEuler = new Vector3(0f, 0f, 0f);
+        [Header("Grabbing")]
+        [Tooltip("Controller button that grabs the board.")]
+        [SerializeField] GrabButton grabButton = GrabButton.IndexTrigger;
+        [Tooltip("On: pressing the button grabs the board wherever your controller is (it keeps its distance and follows the controller's movement). " +
+                 "Off: the controller has to be at the board.")]
+        [SerializeField] bool grabFromAnywhere = true;
+        [Tooltip("Half-size (m) of the grabbable area in board space (x = width, y = depth). Matches the 0.36 x 0.28 board.")]
+        [SerializeField] Vector2 grabHalfSize = new Vector2(0.18f, 0.14f);
+        [Tooltip("Extra reach (m) around the board edge and above/below the board that still counts as grabbing it.")]
+        [SerializeField, Range(0f, 0.2f)] float grabMargin = 0.07f;
+        [Tooltip("Button value needed to grab.")]
+        [SerializeField, Range(0.1f, 1f)] float grabThreshold = 0.6f;
+        [Tooltip("Button value below which the controller lets go (lower than grab, so it doesn't flicker).")]
+        [SerializeField, Range(0f, 0.9f)] float releaseThreshold = 0.35f;
+        [SerializeField, Range(0f, 1f)] float grabHaptic = 0.3f;
+
+        [Header("Dock (when not held)")]
+        [Tooltip("Where the board waits before the first grab, relative to your head (x right, y up, z forward; heading only, not head pitch).")]
+        [SerializeField] Vector3 dockOffset = new Vector3(0f, -0.45f, 0.42f);
+        [Tooltip("How quickly the docked board follows your head (higher = snappier).")]
+        [SerializeField, Range(1f, 20f)] float dockFollowSpeed = 6f;
+        [Tooltip("Return to the dock as soon as you let go (off = it floats where you left it).")]
+        [SerializeField] bool returnToDockWhenReleased = false;
+        [Tooltip("A released board farther than this (m) from your head goes back to the dock.")]
+        [SerializeField, Range(0.5f, 3f)] float maxFloatDistance = 1.2f;
+        [Tooltip("How quickly a released board levels out.")]
+        [SerializeField, Range(0.5f, 20f)] float releasedLevelSpeed = 5f;
+        [Tooltip("Thumbstick click: re-level while holding, return to dock while not holding.")]
+        [SerializeField] bool thumbstickClickRecalibrates = true;
 
         [Header("Visual references")]
-        [Tooltip("The visual board (frame, replica, controls). Rotated to show tilt relative to neutral.")]
+        [Tooltip("The visual board (frame, replica, controls). Levels out while stabilized.")]
         [SerializeField] Transform mapPivot;
         [Tooltip("Child of MapPivot that cancels the board's yaw in WorldAligned mode.")]
         [SerializeField] Transform yawCompensation;
         [SerializeField] MapOrientation orientation = MapOrientation.WorldAligned;
-
-        [Header("Neutral pose (calibration)")]
-        [Tooltip("Seconds after start before the neutral pose is captured (gives tracking time to settle).")]
-        [SerializeField] float autoCalibrateDelay = 1.0f;
-        [Tooltip("Thumbstick click on the holding hand re-captures 'neutral' = however you are holding the board right now.")]
-        [SerializeField] bool thumbstickClickRecalibrates = true;
 
         [Header("Tilt → roll input")]
         [Tooltip("Tilts smaller than this (degrees) are ignored, so a shaky hand doesn't creep the ball.")]
@@ -61,6 +85,8 @@ namespace MiniMapLocomotion
             new Keyframe(0f, 0f, 0f, 0.6f), new Keyframe(1f, 1f, 1.6f, 0f));
         [Tooltip("Overall multiplier on the tilt input (1 = normal).")]
         [SerializeField, Range(0.1f, 3f)] float tiltSensitivity = 1f;
+        [Tooltip("Multiplier on tilt input while held with only one hand (one-handed tilting is less precise).")]
+        [SerializeField, Range(0f, 1.5f)] float oneHandTiltScale = 1f;
         [Tooltip("Seconds to smooth the input. 0 = raw (most responsive), 0.05–0.1 hides hand jitter.")]
         [SerializeField, Range(0f, 0.3f)] float inputSmoothing = 0.05f;
 
@@ -80,16 +106,26 @@ namespace MiniMapLocomotion
         /// <summary>0..1 how much the board is tilted (after deadzone and curve).</summary>
         public float TiltAmount01 { get; private set; }
         public bool IsStabilized { get; private set; }
-        public HandSide HoldingHand => holdingHand;
-        public HandSide FreeHand => MiniMapInput.Other(holdingHand);
-        public Transform FreeHandAnchor { get; private set; }
-        public Transform HandAnchor { get; private set; }
+        public bool IsHeld => held[0] || held[1];
+        public bool IsTwoHanded => held[0] && held[1];
+        public bool IsHeldBy(HandSide side) => held[(int)side];
+        /// <summary>The hand that grabbed first (or Left when nobody holds the board). Used for haptics.</summary>
+        public HandSide PrimaryHand => held[(int)firstHand] ? firstHand : (held[0] ? HandSide.Left : held[1] ? HandSide.Right : HandSide.Left);
+        public Transform GetHandAnchor(HandSide side) => anchors[(int)side];
         public Transform MapPivot => mapPivot;
         public MapOrientation Orientation => orientation;
 
-        Quaternion neutralOffset = Quaternion.identity;
-        bool calibrated;
-        float calibrateTimer;
+        readonly Transform[] anchors = new Transform[2];
+        readonly bool[] held = new bool[2];
+        readonly bool[] gripWasDown = new bool[2];
+        HandSide firstHand = HandSide.Left;
+        Transform head;
+        bool docked = true;
+
+        // Grab offsets in the "hand frame" (one hand's pose, or the two-hand frame).
+        Quaternion rotOffset = Quaternion.identity;
+        Vector3 posOffset;
+
         Vector3 smoothedTilt;
         Vector3 smoothVelocity;
         float resumeFactor = 1f;
@@ -98,29 +134,36 @@ namespace MiniMapLocomotion
 
         void Start()
         {
-            HandAnchor = handAnchorOverride != null ? handAnchorOverride : MiniMapInput.FindHandAnchor(holdingHand);
-            FreeHandAnchor = MiniMapInput.FindHandAnchor(FreeHand);
-            if (HandAnchor != null)
+            var rig = FindAnyObjectByType<OVRCameraRig>();
+            if (rig != null)
             {
-                transform.SetParent(HandAnchor, false);
-                transform.localPosition = holdLocalPosition;
-                transform.localRotation = Quaternion.Euler(holdLocalEuler);
+                anchors[0] = MiniMapInput.FindHandAnchor(HandSide.Left);
+                anchors[1] = MiniMapInput.FindHandAnchor(HandSide.Right);
+                head = rig.centerEyeAnchor;
+                // Travel with the player: the rig root is moved by PlayerWorldSynchronizer.
+                if (rig.trackingSpace != null) transform.SetParent(rig.trackingSpace, true);
+                SnapToDock();
             }
             else
             {
-                Debug.LogWarning("[MiniMap] No OVRCameraRig controller anchor found; the board stays where it is (desktop testing mode).", this);
+                docked = false;
+                Debug.LogWarning("[MiniMap] No OVRCameraRig found; the board stays where it is (desktop testing mode).", this);
             }
-            calibrateTimer = autoCalibrateDelay;
             displayRotation = transform.rotation;
         }
 
-        /// <summary>Call to make the current way you hold the board the new "flat".</summary>
+        /// <summary>Makes the board level right now, keeping your current grip as the new "flat".</summary>
         public void CalibrateNeutral()
         {
-            Quaternion q = transform.rotation;
-            neutralOffset = Quaternion.Inverse(YawOnly(q)) * q;
-            calibrated = true;
+            if (!IsHeld) return;
+            Quaternion level = YawOnly(transform.rotation);
+            HandFrame(out _, out Quaternion frameRot);
+            rotOffset = Quaternion.Inverse(frameRot) * level;
+            transform.rotation = level;
         }
+
+        /// <summary>Sends the board back to its spot in front of your chest.</summary>
+        public void ReturnToDock() => docked = true;
 
         /// <summary>Locks the board flat (true) or returns to tilt control (false).</summary>
         public void SetStabilized(bool value)
@@ -132,29 +175,159 @@ namespace MiniMapLocomotion
 
         void Update()
         {
-            if (!calibrated)
-            {
-                calibrateTimer -= Time.deltaTime;
-                if (calibrateTimer <= 0f) CalibrateNeutral();
-            }
-            if (thumbstickClickRecalibrates && MiniMapInput.ThumbstickClickDown(holdingHand)) CalibrateNeutral();
+            UpdateGrabs();
 
-            // Split the board's rotation into "which way it faces" (yaw) and "how it is tilted relative to neutral".
+            if (thumbstickClickRecalibrates &&
+                (MiniMapInput.ThumbstickClickDown(HandSide.Left) || MiniMapInput.ThumbstickClickDown(HandSide.Right)))
+            {
+                if (IsHeld) CalibrateNeutral();
+                else ReturnToDock();
+            }
+        }
+
+        // Pose and tilt run in LateUpdate, after OVRCameraRig has updated the controller anchors this frame.
+        void LateUpdate()
+        {
+            UpdatePose();
+            UpdateTilt();
+        }
+
+        // ---------------------------------------------------------------- grabbing
+
+        void UpdateGrabs()
+        {
+            bool changed = false;
+            for (int i = 0; i < 2; i++)
+            {
+                var side = (HandSide)i;
+                Transform a = anchors[i];
+                float grip = a != null ? MiniMapInput.GrabValue(side, grabButton) : 0f;
+                bool down = grip >= grabThreshold;
+
+                if (held[i])
+                {
+                    if (grip < releaseThreshold || a == null) { held[i] = false; changed = true; }
+                }
+                else if (down && !gripWasDown[i] && a != null && (grabFromAnywhere || HandInGrabZone(a.position))
+                         && !MiniMapControl.AnyGrabbableBy(side, a.position))
+                {
+                    // A slider / knob under the controller wins over grabbing the board.
+                    held[i] = true;
+                    changed = true;
+                    if (!held[1 - i]) firstHand = side;
+                    docked = false;
+                    HapticPulser.Pulse(side, grabHaptic, 0.05f);
+                }
+                gripWasDown[i] = down;
+            }
+
+            if (changed)
+            {
+                if (IsHeld) CaptureGrabOffsets();
+                else if (returnToDockWhenReleased) docked = true;
+            }
+        }
+
+        /// <summary>True when a point is on/near the board (board space box).</summary>
+        public bool HandInGrabZone(Vector3 worldPos)
+        {
+            Vector3 local = transform.InverseTransformPoint(worldPos);
+            return Mathf.Abs(local.x) <= grabHalfSize.x + grabMargin &&
+                   Mathf.Abs(local.z) <= grabHalfSize.y + grabMargin &&
+                   Mathf.Abs(local.y) <= grabMargin + 0.03f;
+        }
+
+        void CaptureGrabOffsets()
+        {
+            HandFrame(out Vector3 framePos, out Quaternion frameRot);
+            Quaternion inv = Quaternion.Inverse(frameRot);
+            // Start level: whatever the hands are doing now counts as "flat" (no launch on pickup).
+            Quaternion boardRot = IsStabilized ? transform.rotation : YawOnly(transform.rotation);
+            rotOffset = inv * boardRot;
+            posOffset = inv * (transform.position - framePos);
+        }
+
+        /// <summary>Pose that the board follows: one hand's pose, or a frame built from both hands.</summary>
+        void HandFrame(out Vector3 pos, out Quaternion rot)
+        {
+            if (IsTwoHanded)
+            {
+                Transform l = anchors[0], r = anchors[1];
+                pos = (l.position + r.position) * 0.5f;
+                Vector3 right = r.position - l.position;
+                if (right.sqrMagnitude < 1e-6f) right = l.right;
+                right.Normalize();
+                Vector3 upHint = (l.up + r.up);
+                if (upHint.sqrMagnitude < 1e-4f || Mathf.Abs(Vector3.Dot(upHint.normalized, right)) > 0.95f) upHint = Vector3.up;
+                Vector3 forward = Vector3.Cross(right, upHint).normalized;
+                Vector3 up = Vector3.Cross(forward, right);
+                rot = Quaternion.LookRotation(forward, up);
+            }
+            else
+            {
+                Transform a = anchors[held[0] ? 0 : 1];
+                pos = a.position;
+                rot = a.rotation;
+            }
+        }
+
+        void UpdatePose()
+        {
+            if (IsHeld)
+            {
+                HandFrame(out Vector3 framePos, out Quaternion frameRot);
+                transform.SetPositionAndRotation(framePos + frameRot * posOffset, frameRot * rotOffset);
+                return;
+            }
+
+            float k = 1f - Mathf.Exp(-releasedLevelSpeed * Time.deltaTime);
+            if (head != null && !docked && Vector3.Distance(transform.position, head.position) > maxFloatDistance)
+                docked = true;
+
+            if (docked && head != null)
+            {
+                DockPose(out Vector3 p, out Quaternion r);
+                float f = 1f - Mathf.Exp(-dockFollowSpeed * Time.deltaTime);
+                transform.SetPositionAndRotation(Vector3.Lerp(transform.position, p, f), Quaternion.Slerp(transform.rotation, r, f));
+            }
+            else
+            {
+                // Floating: level out in place.
+                transform.rotation = Quaternion.Slerp(transform.rotation, YawOnly(transform.rotation), k);
+            }
+        }
+
+        void DockPose(out Vector3 pos, out Quaternion rot)
+        {
+            rot = YawOnly(head.rotation);
+            pos = head.position + rot * dockOffset;
+        }
+
+        void SnapToDock()
+        {
+            if (head == null) return;
+            DockPose(out Vector3 p, out Quaternion r);
+            transform.SetPositionAndRotation(p, r);
+        }
+
+        // ---------------------------------------------------------------- tilt
+
+        void UpdateTilt()
+        {
             Quaternion q = transform.rotation;
             Quaternion yaw = YawOnly(q);
-            Quaternion tiltInYawFrame = Quaternion.Inverse(yaw) * q * Quaternion.Inverse(neutralOffset);
-            Quaternion effective = yaw * tiltInYawFrame;
 
             // The board surface normal; its horizontal part points downhill.
-            Vector3 up = effective * Vector3.up;
+            Vector3 up = q * Vector3.up;
             float angle = Vector3.Angle(up, Vector3.up);
             Vector3 downhill = new Vector3(up.x, 0f, up.z);
 
             float amount = 0f;
-            if (angle > tiltDeadzoneDegrees && downhill.sqrMagnitude > 1e-8f)
+            if (IsHeld && angle > tiltDeadzoneDegrees && downhill.sqrMagnitude > 1e-8f)
             {
                 float t = Mathf.InverseLerp(tiltDeadzoneDegrees, maxTiltDegrees, angle);
                 amount = Mathf.Clamp01(tiltResponse.Evaluate(t));
+                if (!IsTwoHanded) amount *= oneHandTiltScale;
             }
 
             Vector3 raw = downhill.sqrMagnitude > 1e-8f ? downhill.normalized * amount : Vector3.zero;
@@ -176,15 +349,15 @@ namespace MiniMapLocomotion
             TiltWorld = smoothedTilt;
             TiltAmount01 = amount * resumeFactor;
 
-            UpdateVisuals(yaw, effective);
+            UpdateVisuals(yaw, q);
         }
 
-        void UpdateVisuals(Quaternion yaw, Quaternion effective)
+        void UpdateVisuals(Quaternion yaw, Quaternion actual)
         {
             if (mapPivot == null) return;
-            // Show tilt relative to neutral (so the board looks level when you hold it naturally),
-            // or a flat board while stabilized. Slerp keeps both transitions smooth.
-            Quaternion target = IsStabilized ? yaw : effective;
+            // While stabilized the visual board levels out (the hands keep holding the frame);
+            // Slerp keeps both transitions smooth.
+            Quaternion target = IsStabilized ? yaw : actual;
             float k = 1f - Mathf.Exp(-stabilizeBlendSpeed * Time.deltaTime);
             displayRotation = Quaternion.Slerp(displayRotation, target, IsStabilized || resumeFactor < 1f ? k : 1f);
             mapPivot.rotation = displayRotation;
@@ -235,6 +408,13 @@ namespace MiniMapLocomotion
         void OnValidate()
         {
             if (maxTiltDegrees <= tiltDeadzoneDegrees + 1f) maxTiltDegrees = tiltDeadzoneDegrees + 1f;
+        }
+
+        void OnDrawGizmosSelected()
+        {
+            Gizmos.color = new Color(0.3f, 1f, 0.6f, 0.4f);
+            Gizmos.matrix = transform.localToWorldMatrix;
+            Gizmos.DrawWireCube(Vector3.zero, new Vector3((grabHalfSize.x + grabMargin) * 2f, (grabMargin + 0.03f) * 2f, (grabHalfSize.y + grabMargin) * 2f));
         }
     }
 }

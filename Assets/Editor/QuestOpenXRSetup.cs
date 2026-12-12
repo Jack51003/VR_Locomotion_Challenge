@@ -46,11 +46,48 @@ public static class QuestOpenXRSetup
     [MenuItem("Tools/Quest Setup/Build APK")]
     public static void BuildApk()
     {
+        FixBuildValidation();
         var scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
         var report = BuildPipeline.BuildPlayer(scenes, "Builds/VRParkour.apk", BuildTarget.Android, BuildOptions.None);
         Debug.Log($"[QuestSetup] Build result: {report.summary.result}, size {report.summary.totalSize / (1024 * 1024)} MB, errors {report.summary.totalErrors}");
         if (Application.isBatchMode && report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
             EditorApplication.Exit(1);
+    }
+
+    // Fixes the OpenXR validation errors that block builds and are easy to re-introduce
+    // (e.g. by Meta's Project Setup Tool):
+    //  - Optimize Buffer Discards only works on Vulkan; this project renders with OpenGL ES.
+    //  - Meta XR Hand Tracking Data Source needs Unity's Hand Tracking Subsystem feature.
+    static void FixBuildValidation()
+    {
+        var android = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
+        bool vulkan = PlayerSettings.GetGraphicsAPIs(BuildTarget.Android)
+            .Contains(UnityEngine.Rendering.GraphicsDeviceType.Vulkan);
+        if (android != null && !vulkan && android.optimizeBufferDiscards)
+        {
+            android.optimizeBufferDiscards = false;
+            EditorUtility.SetDirty(android);
+            Debug.Log("[QuestSetup] Android: turned off Optimize Buffer Discards (Vulkan only).");
+        }
+
+        foreach (var group in new[] { BuildTargetGroup.Android, BuildTargetGroup.Standalone })
+        {
+            var settings = OpenXRSettings.GetSettingsForBuildTargetGroup(group);
+            if (settings == null) continue;
+            var features = settings.GetFeatures();
+            bool needsHands = features.Any(f => f.enabled && f.GetType().Name == "MetaHandTrackingDataSourceFeature");
+            if (!needsHands) continue;
+            foreach (var f in features)
+            {
+                if (f.GetType().Name == "HandTracking" && !f.enabled)
+                {
+                    f.enabled = true;
+                    EditorUtility.SetDirty(f);
+                    Debug.Log($"[QuestSetup] {group}: enabled Hand Tracking Subsystem (required by Meta XR Hand Tracking Data Source).");
+                }
+            }
+        }
+        AssetDatabase.SaveAssets();
     }
 
     static void Configure(BuildTargetGroup group, string[] featureNames)

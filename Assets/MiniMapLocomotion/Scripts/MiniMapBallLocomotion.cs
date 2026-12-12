@@ -34,10 +34,12 @@ namespace MiniMapLocomotion
         [Header("Braking / damping")]
         [Tooltip("Deceleration (m/s²) when the board is level (in the deadzone) and you're on the ground.")]
         [SerializeField, Range(0f, 30f)] float idleBraking = 4f;
-        [Tooltip("Deceleration (m/s²) while holding the index trigger of the board hand.")]
+        [Tooltip("Deceleration (m/s²) while holding the brake button (default: either grip).")]
         [SerializeField, Range(0f, 60f)] float brakeDeceleration = 22f;
-        [Tooltip("Index trigger value that counts as braking.")]
-        [SerializeField, Range(0.1f, 1f)] float brakeTriggerThreshold = 0.5f;
+        [Tooltip("Button that brakes, on either controller. Grip by default, because the index triggers hold the board.")]
+        [SerializeField] GrabButton brakeButton = GrabButton.Grip;
+        [Tooltip("Button value that counts as braking. High, so resting your fingers on the grip doesn't brake.")]
+        [SerializeField, Range(0.1f, 1f)] float brakeButtonThreshold = 0.8f;
         [Tooltip("Rigidbody angular damping. Higher = ball stops spinning sooner.")]
         [SerializeField, Range(0f, 5f)] float angularDamping = 0.6f;
         [Tooltip("Surface grip. Higher = rolls instead of sliding, turns tighter on slopes.")]
@@ -74,6 +76,8 @@ namespace MiniMapLocomotion
         /// <summary>Seconds since the ball last touched ground.</summary>
         public float AirTime { get; private set; }
         public bool IsFrozen { get; private set; }
+        /// <summary>When true, A / X don't jump (they're used by something else, e.g. the checkpoint T task).</summary>
+        public bool JumpBlocked { get; set; }
         public Vector3 Velocity => Body != null ? Body.linearVelocity : Vector3.zero;
 
         SphereCollider sphere;
@@ -110,7 +114,7 @@ namespace MiniMapLocomotion
         void Update()
         {
             // Read buttons in Update (FixedUpdate can miss single-frame presses).
-            bool jumpPressed = board != null && MiniMapInput.PrimaryButtonDown(board.HoldingHand);
+            bool jumpPressed = !JumpBlocked && (MiniMapInput.PrimaryButtonDown(HandSide.Left) || MiniMapInput.PrimaryButtonDown(HandSide.Right));
 #if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
             if (Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame) jumpPressed = true;
 #endif
@@ -145,8 +149,8 @@ namespace MiniMapLocomotion
             }
 
             // --- active brake ---
-            if (IsGrounded && board != null &&
-                MiniMapInput.IndexTrigger(board.HoldingHand) >= brakeTriggerThreshold)
+            if (IsGrounded &&
+                Mathf.Max(MiniMapInput.GrabValue(HandSide.Left, brakeButton), MiniMapInput.GrabValue(HandSide.Right, brakeButton)) >= brakeButtonThreshold)
             {
                 ApplyBraking(horizontal, brakeDeceleration);
             }

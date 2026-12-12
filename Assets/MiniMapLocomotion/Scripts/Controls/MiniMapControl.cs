@@ -5,7 +5,8 @@ using UnityEngine.Events;
 namespace MiniMapLocomotion
 {
     /// <summary>
-    /// Shared behaviour for the sliders and knobs on the board frame: grabbing with the free hand,
+    /// Shared behaviour for the sliders and knobs on the board frame: grabbing with either hand that
+    /// is not holding the board,
     /// hover/grab highlight, haptic ticks and a 0..1 value. Subclasses only decide how the hand
     /// movement turns into a value and how the control looks.
     /// </summary>
@@ -18,9 +19,10 @@ namespace MiniMapLocomotion
         [Header("Grabbing")]
         [Tooltip("The part the hand grabs (handle / knob cap). Distance is measured to this.")]
         [SerializeField] protected Transform grabPoint;
-        [Tooltip("How close (m) the free controller has to be to grab.")]
+        [Tooltip("How close (m) a free controller has to be to grab.")]
         [SerializeField, Range(0.02f, 0.2f)] protected float grabRadius = 0.07f;
-        [SerializeField] protected GrabButton grabButton = GrabButton.Grip;
+        [Tooltip("Grip (side button) or trigger. GripOrTrigger = either works.")]
+        [SerializeField] protected GrabButton grabButton = GrabButton.GripOrTrigger;
         [Tooltip("Button value needed to grab. Pressing must start near the control (no grabbing while already squeezing).")]
         [SerializeField, Range(0.1f, 1f)] protected float grabThreshold = 0.6f;
         [Tooltip("Button value below which the control is released (lower than grab threshold, so it doesn't flicker).")]
@@ -44,24 +46,54 @@ namespace MiniMapLocomotion
         public event Action<MiniMapControl> Released;
 
         public ControlChannel Channel => channel;
+        public Transform GrabPointTransform => grabPoint != null ? grabPoint : transform;
         public float Value { get; private set; } = 0.5f;
         public bool IsGrabbed { get; private set; }
         public bool IsHovered { get; private set; }
         /// <summary>When false the control is greyed out and can't be grabbed.</summary>
         public bool Interactable { get; set; }
 
+        /// <summary>Hand currently grabbing (or last hovering) this control.</summary>
         protected HandSide hand = HandSide.Right;
         protected Transform handAnchor;
-        bool buttonWasDown;
+        readonly Transform[] anchors = new Transform[2];
+        readonly bool[] buttonWasDown = new bool[2];
+        MiniMapBoardController board;
         MaterialPropertyBlock block;
         Color currentColor;
         static readonly int ColorId = Shader.PropertyToID("_Color");
 
-        /// <summary>Which hand/controller may grab this control.</summary>
+        static readonly System.Collections.Generic.List<MiniMapControl> all = new System.Collections.Generic.List<MiniMapControl>();
+
+        /// <summary>
+        /// True when an active control is within reach of this hand, so a grip press should grab the
+        /// control instead of the board.
+        /// </summary>
+        public static bool AnyGrabbableBy(HandSide side, Vector3 handPos)
+        {
+            for (int i = 0; i < all.Count; i++)
+            {
+                var c = all[i];
+                if (c != null && c.Interactable && !c.IsGrabbed && c.isActiveAndEnabled &&
+                    Vector3.Distance(handPos, c.GrabPosition) <= c.grabRadius)
+                    return true;
+            }
+            return false;
+        }
+
+        Vector3 GrabPosition => grabPoint != null ? grabPoint.position : transform.position;
+
+        protected virtual void OnEnable() => all.Add(this);
+        protected virtual void OnDisable()
+        {
+            all.Remove(this);
+            if (IsGrabbed) EndGrab();
+        }
+
+        /// <summary>Optional: restrict the control to one hand (kept for compatibility; both hands work by default).</summary>
         public void SetHand(HandSide side, Transform anchor)
         {
-            hand = side;
-            handAnchor = anchor;
+            anchors[(int)side] = anchor;
         }
 
         /// <summary>Sets the value (e.g. from the targeted object) without firing events.</summary>
@@ -74,27 +106,51 @@ namespace MiniMapLocomotion
         protected virtual void Start()
         {
             if (grabPoint == null) grabPoint = transform;
+            board = GetComponentInParent<MiniMapBoardController>();
+            for (int i = 0; i < 2; i++)
+                if (anchors[i] == null) anchors[i] = MiniMapInput.FindHandAnchor((HandSide)i);
             ApplyVisual(Value);
             SetColor(disabledColor);
         }
 
+        bool HandAvailable(int i) => anchors[i] != null && (board == null || !board.IsHeldBy((HandSide)i));
+
         protected virtual void Update()
         {
-            if (handAnchor == null || !Interactable)
+            if (!Interactable)
             {
                 if (IsGrabbed) EndGrab();
                 IsHovered = false;
-                SetColor(Interactable ? idleColor : disabledColor);
-                buttonWasDown = handAnchor != null && MiniMapInput.GrabValue(hand, grabButton) >= grabThreshold;
+                SetColor(disabledColor);
+                for (int i = 0; i < 2; i++)
+                    buttonWasDown[i] = anchors[i] != null && MiniMapInput.GrabValue((HandSide)i, grabButton) >= grabThreshold;
                 return;
             }
 
-            float button = MiniMapInput.GrabValue(hand, grabButton);
-            bool pressedNow = button >= grabThreshold;
-            IsHovered = Vector3.Distance(handAnchor.position, grabPoint.position) <= grabRadius;
+            if (IsGrabbed && (handAnchor == null || MiniMapInput.GrabValue(hand, grabButton) < releaseThreshold))
+                EndGrab();
 
-            if (!IsGrabbed && IsHovered && pressedNow && !buttonWasDown) BeginGrab();
-            else if (IsGrabbed && button < releaseThreshold) EndGrab();
+            if (!IsGrabbed)
+            {
+                // Hover = the nearest free hand (not holding the board) within reach.
+                IsHovered = false;
+                float best = grabRadius;
+                int bestHand = -1;
+                for (int i = 0; i < 2; i++)
+                {
+                    if (!HandAvailable(i)) continue;
+                    float d = Vector3.Distance(anchors[i].position, GrabPosition);
+                    if (d <= best) { best = d; bestHand = i; }
+                }
+                if (bestHand >= 0)
+                {
+                    IsHovered = true;
+                    hand = (HandSide)bestHand;
+                    handAnchor = anchors[bestHand];
+                    bool pressed = MiniMapInput.GrabValue(hand, grabButton) >= grabThreshold;
+                    if (pressed && !buttonWasDown[bestHand]) BeginGrab();
+                }
+            }
 
             if (IsGrabbed)
             {
@@ -110,7 +166,8 @@ namespace MiniMapLocomotion
                 }
             }
 
-            buttonWasDown = pressedNow;
+            for (int i = 0; i < 2; i++)
+                buttonWasDown[i] = anchors[i] != null && MiniMapInput.GrabValue((HandSide)i, grabButton) >= grabThreshold;
             SetColor(IsGrabbed ? grabbedColor : IsHovered ? hoverColor : idleColor);
         }
 

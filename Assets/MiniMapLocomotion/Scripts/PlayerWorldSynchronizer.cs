@@ -31,6 +31,15 @@ namespace MiniMapLocomotion
         [Tooltip("Place the ball under the rig's current position when the game starts.")]
         [SerializeField] bool snapBallToRigOnStart = true;
 
+        [Header("Pickup trigger (coins, banners)")]
+        [Tooltip("The rig's trigger capsule (on LocomotionTechnique) is centred on the rig origin, i.e. your feet, so it only reaches 0.85 m up. " +
+                 "With this on it is stretched from the feet to above the head so coins at chest/head height register.")]
+        [SerializeField] bool fitRigTriggerToBody = true;
+        [Tooltip("Height (m) of the pickup capsule, measured from the feet.")]
+        [SerializeField, Range(0.5f, 3f)] float bodyTriggerHeight = 2.1f;
+        [Tooltip("Radius (m) of the pickup capsule. Bigger = more forgiving coin pickups.")]
+        [SerializeField, Range(0.1f, 1.5f)] float bodyTriggerRadius = 0.6f;
+
         [Header("Falling & respawn")]
         [Tooltip("Falling below this world height counts as falling off the course.")]
         [SerializeField] float killHeight = -15f;
@@ -72,6 +81,7 @@ namespace MiniMapLocomotion
             if (snapBallToRigOnStart) ball.TeleportTo(playerRig.position);
             startPosition = defaultRespawnPoint != null ? defaultRespawnPoint.position : playerRig.position;
             IgnoreRigCollisions();
+            if (fitRigTriggerToBody) FitPickupTrigger();
             smoothedY = FeetPosition().y;
             initialized = true;
         }
@@ -82,6 +92,23 @@ namespace MiniMapLocomotion
             var ballCol = ball.GetComponent<Collider>();
             foreach (var c in playerRig.GetComponentsInChildren<Collider>(true))
                 Physics.IgnoreCollision(ballCol, c, true);
+        }
+
+        /// <summary>Stretches the rig's trigger capsule over the whole body (feet → above head).</summary>
+        void FitPickupTrigger()
+        {
+            var capsule = playerRig.GetComponent<CapsuleCollider>();
+            if (capsule == null || !capsule.isTrigger)
+            {
+                Debug.LogWarning("[MiniMap] No trigger CapsuleCollider on the player rig; coin/banner pickups depend on it.", playerRig);
+                return;
+            }
+            capsule.direction = 1; // Y axis
+            capsule.radius = bodyTriggerRadius;
+            capsule.height = Mathf.Max(bodyTriggerHeight, bodyTriggerRadius * 2f);
+            // The rig origin is at the feet (minus the seated eye-height offset).
+            capsule.center = new Vector3(0f, bodyTriggerHeight * 0.5f - eyeHeightOffset, 0f);
+            Debug.Log($"[MiniMap] Pickup trigger fitted to body: height {capsule.height:0.00} m, radius {capsule.radius:0.00} m.", playerRig);
         }
 
         Vector3 FeetPosition()

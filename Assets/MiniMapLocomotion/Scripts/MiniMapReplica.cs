@@ -7,7 +7,7 @@ namespace MiniMapLocomotion
     {
         /// <summary>The board shows a window around the ball, which stays in the middle (best for precision).</summary>
         FollowBall,
-        /// <summary>The whole course is shown at once and the ball moves across it (good overview, very small).</summary>
+        /// <summary>The whole course is shown at once as a flat, top-down 2D map and the ball moves across it.</summary>
         WholeCourse,
     }
 
@@ -32,8 +32,27 @@ namespace MiniMapLocomotion
         [SerializeField] ReplicaMode mode = ReplicaMode.FollowBall;
         [Tooltip("World → mini-map scale. 0.025 = 1:40 (1 m in the world = 2.5 cm on the board).")]
         [SerializeField, Range(0.001f, 0.2f)] float worldToMiniMapScale = 0.025f;
-        [Tooltip("WholeCourse mode: the course point shown at the centre of the board.")]
+        [Tooltip("WholeCourse mode without auto-fit: the course point shown at the centre of the board.")]
         [SerializeField] Vector3 wholeCourseCenter = new Vector3(45f, 0f, 80f);
+
+        [Header("Whole course (2D map)")]
+        [Tooltip("WholeCourse mode: size and centre the map automatically so the entire course fits on the board.")]
+        [SerializeField] bool autoFitWholeCourse = true;
+        [Tooltip("Fit so nothing is cut off at any board heading (the world-aligned map turns as you turn). Off = bigger map, corners may clip.")]
+        [SerializeField] bool fitForAnyHeading = true;
+        [Tooltip("How much of the map area the course fills (1 = touches the edges).")]
+        [SerializeField, Range(0.5f, 1f)] float fitFill = 0.95f;
+        [Tooltip("WholeCourse mode: vertical squash. Small = flat 2D map; 1 = true 3D heights.")]
+        [SerializeField, Range(0.02f, 1f)] float heightFlatten = 0.08f;
+        [Tooltip("Fit to the parkour route (objects with the tags below, plus the ball) instead of every mesh. " +
+                 "Background scenery would otherwise make the route tiny.")]
+        [SerializeField] bool fitToRoute = true;
+        [Tooltip("Objects with these tags define the route (inactive ones count too).")]
+        [SerializeField] string[] routeTags = { "banner", "coin", "objectInteractionTask" };
+        [Tooltip("Extra space (m) around the route on the map.")]
+        [SerializeField, Min(0f)] float routePadding = 12f;
+        [Tooltip("Pieces wider than this (m), e.g. a huge water/ground plane, are ignored when fitting to meshes.")]
+        [SerializeField, Min(10f)] float ignorePiecesLargerThan = 400f;
 
         [Header("Board map area (meters, in board space)")]
         [Tooltip("Width (x) and depth (z) of the visible map area inside the frame.")]
@@ -91,8 +110,13 @@ namespace MiniMapLocomotion
         Transform ballMarker;
         float visibilityTimer;
         int replicaLayer = -1;
+        float fitScale = -1f;
+        Vector3 fitCenter;
 
-        public float Scale => worldToMiniMapScale;
+        bool AutoFit => mode == ReplicaMode.WholeCourse && autoFitWholeCourse && fitScale > 0f;
+        /// <summary>Current world → map scale (auto-fitted in WholeCourse mode).</summary>
+        public float Scale => AutoFit ? fitScale : worldToMiniMapScale;
+        Vector3 ScaleVector => new Vector3(Scale, Scale * (mode == ReplicaMode.WholeCourse ? heightFlatten : 1f), Scale);
         public ReplicaMode Mode => mode;
 
         void Start()
@@ -116,6 +140,7 @@ namespace MiniMapLocomotion
             SetLayer(content.gameObject);
 
             BuildStaticPieces();
+            if (mode == ReplicaMode.WholeCourse && autoFitWholeCourse) FitWholeCourse();
             BuildInteractableProxies();
             BuildBallMarker();
 
@@ -151,6 +176,56 @@ namespace MiniMapLocomotion
                     });
                 }
             }
+        }
+
+        void FitWholeCourse()
+        {
+            bool any = false;
+            Vector3 min = Vector3.zero, max = Vector3.zero;
+            if (fitToRoute) any = RouteBounds(out min, out max);
+            if (!any) foreach (var p in pieces)
+            {
+                if (p.source == null) continue;
+                Bounds b = p.source.bounds;
+                if (b.size.x > ignorePiecesLargerThan || b.size.z > ignorePiecesLargerThan) continue;
+                Vector3 lo = CourseLocalPoint(b.min), hi = CourseLocalPoint(b.max);
+                Vector3 bmin = Vector3.Min(lo, hi), bmax = Vector3.Max(lo, hi);
+                if (!any) { min = bmin; max = bmax; any = true; }
+                else { min = Vector3.Min(min, bmin); max = Vector3.Max(max, bmax); }
+            }
+            if (!any) { fitScale = -1f; return; }
+            float w = Mathf.Max(0.01f, max.x - min.x), d = Mathf.Max(0.01f, max.z - min.z);
+            fitScale = fitForAnyHeading
+                ? fitFill * Mathf.Min(mapAreaSize.x, mapAreaSize.y) / Mathf.Sqrt(w * w + d * d)
+                : fitFill * Mathf.Min(mapAreaSize.x / w, mapAreaSize.y / d);
+            fitCenter = new Vector3((min.x + max.x) * 0.5f, min.y, (min.z + max.z) * 0.5f);
+            // Everything (lowest to highest point, squashed) must stay inside the clip box.
+            float height = (max.y - min.y) * fitScale * heightFlatten;
+            clipBelow = Mathf.Max(clipBelow, 0.01f);
+            clipAbove = Mathf.Max(clipAbove, height + 0.02f);
+            Debug.Log($"[MiniMap] Whole-course map: course {w:0} x {d:0} m, scale 1:{1f / fitScale:0}, height squash {heightFlatten:0.00}.", this);
+        }
+
+        bool RouteBounds(out Vector3 min, out Vector3 max)
+        {
+            Vector3 lo = Vector3.zero, hi = Vector3.zero;
+            int count = 0;
+            void Add(Vector3 world)
+            {
+                Vector3 p = CourseLocalPoint(world);
+                if (count++ == 0) { lo = hi = p; }
+                else { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+            }
+            foreach (var t in FindObjectsByType<Transform>(FindObjectsInactive.Include))
+            {
+                if (t.hideFlags != HideFlags.None || !t.gameObject.scene.IsValid()) continue;
+                foreach (var tag in routeTags)
+                    if (!string.IsNullOrEmpty(tag) && t.CompareTag(tag)) { Add(t.position); break; }
+            }
+            if (ball != null) Add(ball.transform.position);
+            Vector3 pad = new Vector3(routePadding, 0f, routePadding);
+            min = lo - pad; max = hi + pad;
+            return count >= 2;
         }
 
         bool ShouldCopy(MeshRenderer r)
@@ -264,21 +339,21 @@ namespace MiniMapLocomotion
         void LateUpdate()
         {
             if (content == null) return;
-            float s = worldToMiniMapScale;
-            content.localScale = Vector3.one * s;
+            Vector3 sv = ScaleVector;
+            content.localScale = sv;
 
             Vector3 ballGround = ball != null
                 ? CourseLocalPoint(ball.transform.position) - Vector3.up * ball.Radius
                 : Vector3.zero;
 
-            Vector3 focus = mode == ReplicaMode.FollowBall ? ballGround : wholeCourseCenter;
-            content.localPosition = Vector3.up * surfaceHeight - focus * s;
+            Vector3 focus = mode == ReplicaMode.FollowBall ? ballGround : AutoFit ? fitCenter : wholeCourseCenter;
+            content.localPosition = Vector3.up * surfaceHeight - Vector3.Scale(focus, sv);
 
             if (ballMarker != null)
             {
                 ballMarker.gameObject.SetActive(ball != null);
                 ballMarker.localScale = Vector3.one * ballMarkerDiameter;
-                ballMarker.localPosition = content.localPosition + ballGround * s + Vector3.up * (ballMarkerDiameter * 0.5f);
+                ballMarker.localPosition = content.localPosition + Vector3.Scale(ballGround, sv) + Vector3.up * (ballMarkerDiameter * 0.5f);
             }
 
             for (int i = 0; i < proxies.Count; i++)
@@ -315,7 +390,7 @@ namespace MiniMapLocomotion
         void UpdateVisibility(Vector3 ballGround)
         {
             bool cull = mode == ReplicaMode.FollowBall;
-            float viewRadius = 0.5f * Mathf.Max(mapAreaSize.x, mapAreaSize.y) / worldToMiniMapScale * 1.3f;
+            float viewRadius = 0.5f * Mathf.Max(mapAreaSize.x, mapAreaSize.y) / Scale * 1.3f;
             for (int i = 0; i < pieces.Count; i++)
             {
                 var p = pieces[i];

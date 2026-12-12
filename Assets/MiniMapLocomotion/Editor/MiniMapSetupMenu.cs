@@ -198,9 +198,36 @@ namespace MiniMapLocomotion.EditorTools
                 EditorUtility.SetDirty(loco);
             }
 
+            UpgradeRig();
             EditorSceneManager.MarkSceneDirty(root.scene);
             Selection.activeGameObject = root;
             Debug.Log("[MiniMap] Mini-map rig created. Press Play (with Quest Link) or build to the headset. See Assets/MiniMapLocomotion/SETUP.md.", root);
+        }
+
+        // ------------------------------------------------------------------ 4. upgrade
+
+        /// <summary>
+        /// Brings a rig made by an older version up to date (safe to run more than once):
+        /// whole-course 2D map, tutorial, checkpoint T-task bridge, sliders/knobs grabbable with grip or trigger.
+        /// </summary>
+        [MenuItem("Tools/Mini-Map Locomotion/4. Upgrade Existing Rig", priority = 4)]
+        public static void UpgradeRig()
+        {
+            var sync = Object.FindAnyObjectByType<PlayerWorldSynchronizer>();
+            if (sync == null) { Debug.LogWarning("[MiniMap] No mini-map rig in the scene. Run '2. Create Mini-Map Rig In Scene' first."); return; }
+            var root = sync.gameObject;
+
+            var replica = Object.FindAnyObjectByType<MiniMapReplica>();
+            if (replica != null) Set(replica, "mode", (int)ReplicaMode.WholeCourse);
+
+            if (root.GetComponent<SelectionTaskBoardBridge>() == null) Undo.AddComponent<SelectionTaskBoardBridge>(root);
+            if (root.GetComponent<MiniMapTutorial>() == null) Undo.AddComponent<MiniMapTutorial>(root);
+
+            foreach (var control in Object.FindObjectsByType<MiniMapControl>(FindObjectsInactive.Include))
+                Set(control, "grabButton", (int)GrabButton.GripOrTrigger);
+
+            EditorSceneManager.MarkSceneDirty(root.scene);
+            Debug.Log("[MiniMap] Rig upgraded: whole-course 2D map, tutorial, checkpoint T-task bridge, grip-or-trigger controls.", root);
         }
 
         // ------------------------------------------------------------------ 3. demo object
