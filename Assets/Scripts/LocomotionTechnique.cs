@@ -19,13 +19,37 @@ public class LocomotionTechnique : MonoBehaviour
     public ParkourCounter parkourCounter;
     public string stage;
     public SelectionTaskMeasure selectionTaskMeasure;
-    
+
+    /////////////////////////////////////////////////////////
+    // Mini-map (tilt-to-roll) locomotion. When assigned, the ball drives the rig and the
+    // trigger-based locomotion below is skipped. Leave empty to use the original technique.
+    [Tooltip("Mini-map locomotion. When set, it moves the rig instead of the trigger locomotion below.")]
+    public MiniMapLocomotion.PlayerWorldSynchronizer miniMapSync;
+
     void Start()
     {
-        
+
     }
 
     void Update()
+    {
+        bool useMiniMap = miniMapSync != null && miniMapSync.isActiveAndEnabled;
+        if (!useMiniMap) UpdateTriggerLocomotion();
+
+        ////////////////////////////////////////////////////////////////////////////////
+        // These are for the game mechanism.
+        if (OVRInput.Get(OVRInput.Button.Two) || OVRInput.Get(OVRInput.Button.Four))
+        {
+            if (parkourCounter.parkourStart)
+            {
+                if (useMiniMap) miniMapSync.RespawnAt(parkourCounter.currentRespawnPos);
+                else transform.position = parkourCounter.currentRespawnPos;
+            }
+        }
+    }
+
+    // The original two-trigger locomotion technique from the course template.
+    void UpdateTriggerLocomotion()
     {
         ////////////////////////////////////////////////////////////////////////////////////////////////////
         // Please implement your LOCOMOTION TECHNIQUE in this script :D.
@@ -75,17 +99,6 @@ public class LocomotionTechnique : MonoBehaviour
             }
         }
         transform.position = transform.position + offset * translationGain;
-
-
-        ////////////////////////////////////////////////////////////////////////////////
-        // These are for the game mechanism.
-        if (OVRInput.Get(OVRInput.Button.Two) || OVRInput.Get(OVRInput.Button.Four))
-        {
-            if (parkourCounter.parkourStart)
-            {
-                transform.position = parkourCounter.currentRespawnPos;
-            }
-        }
     }
 
     void OnTriggerEnter(Collider other)
